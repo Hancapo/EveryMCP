@@ -215,7 +215,12 @@ fn tap_results(text: &str, limit: usize) -> Result<Value, String> {
         } else {
             failed += 1;
             if failures.len() < limit {
-                failures.push(json!({"name":rest.trim().trim_start_matches(char::is_numeric).trim_start_matches('-').trim(),"message":line}));
+                let name = rest
+                    .trim()
+                    .trim_start_matches(char::is_numeric)
+                    .trim_start();
+                let name = name.strip_prefix('-').unwrap_or(name).trim_start();
+                failures.push(json!({"name":name,"message":line}));
             }
         }
     }

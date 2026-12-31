@@ -1,4 +1,5 @@
 mod archive;
+pub(crate) mod batch;
 mod binary_inspect;
 mod binary_tools;
 mod carve;
@@ -35,6 +36,16 @@ use serde_json::Value;
 const MAX_COLLECTION_ENTRIES: usize = 100_000;
 
 pub fn execute(name: &str, args: &Value) -> Result<Value, String> {
+    if name == "batch" {
+        return batch::execute(args);
+    }
+    if args.get("compact").is_some() {
+        return batch::read(name, args, false);
+    }
+    dispatch(name, args)
+}
+
+fn dispatch(name: &str, args: &Value) -> Result<Value, String> {
     match name {
         "process_start" | "process_run" | "process_get" | "process_list" | "process_tree"
         | "process_wait" | "process_output" | "process_input" | "process_stop" | "system_info" => {

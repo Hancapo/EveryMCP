@@ -1,6 +1,6 @@
 # EveryMCP
 
-A native Rust MCP server with **177 tools** for mathematics, reverse engineering, geometry, and local system automation. It includes the 22 operations from [math-mcp](https://github.com/EthanHenrickson/math-mcp) with their original names and arguments; no code or dependencies are copied from that project.
+A native Rust MCP server with **178 tools** for mathematics, reverse engineering, geometry, and local system automation. It includes the 22 operations from [math-mcp](https://github.com/EthanHenrickson/math-mcp) with their original names and arguments. No code or dependencies are copied from that project.
 
 ## Build
 
@@ -24,9 +24,15 @@ Example client configuration:
 
 ## Plugin package
 
-The local plugin bundles the Windows x64 executable; it requires a desktop host with local execution. After building the release, run `python scripts/package_plugin.py` (Python 3.11+) to create and verify `artifacts/everymcp-1.16.0-windows-x64.zip`. The package includes the tool guide and needs no Rust installation on the receiving machine. Use the plugin connection or a manual MCP configuration to avoid duplicate server instances.
+The local plugin bundles the Windows x64 executable and requires a desktop host with local execution. After building the release, run `python scripts/package_plugin.py` (Python 3.11+) to create and verify `artifacts/everymcp-1.17.0-windows-x64.zip`. The package includes the tool guide and needs no Rust installation on the receiving machine. Use the plugin connection or a manual MCP configuration to avoid duplicate server instances.
 
 ## Tools
+
+Use `compact: true` on supported reads to request just the essential fields. Individual calls keep their full responses by default. For independent reads, [`batch`](docs/TOOLS.md#compact-and-batched-reads) returns compact results in request order with an optional map of errors by index.
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"batch","arguments":{"calls":[{"tool":"file_stat","args":{"path":"Cargo.toml"}},{"tool":"structured_data_query","args":{"path":"Cargo.toml","pointer":"/package/version"}}]}}}
+```
 
 | Area | Included operations |
 | --- | --- |

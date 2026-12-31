@@ -67,7 +67,13 @@ class McpTests(unittest.TestCase):
         self.assertEqual(discovered["_meta"]["io.modelcontextprotocol/serverInfo"]["name"], "EveryMCP")
         listed = self.request("tools/list", self.modern_params())["result"]
         self.assertEqual(listed["resultType"], "complete")
-        self.assertEqual(len(listed["tools"]), 177)
+        self.assertEqual(len(listed["tools"]), 178)
+        batch = self.request("tools/call", self.modern_params(name="batch", arguments={
+            "calls": [{"tool": "diagnostics_parse", "args": {"text": "warning: unused"}}]}))["result"]
+        self.assertEqual(batch["resultType"], "complete")
+        self.assertFalse(batch["isError"])
+        self.assertEqual(json.loads(batch["content"][0]["text"])["results"][0]["diagnostics"],
+                         [[None, None, None, "warning", None, "unused"]])
         called = self.request("tools/call", self.modern_params(name="add", arguments={
             "firstNumber": 2, "secondNumber": 3}))["result"]
         self.assertEqual(called["resultType"], "complete")
@@ -121,7 +127,7 @@ class McpTests(unittest.TestCase):
         })
         self.assertEqual(response["result"]["protocolVersion"], "2025-06-18")
         listed = self.request("tools/list", {"_meta": {"progressToken": 2}})
-        self.assertEqual(len(listed["result"]["tools"]), 177)
+        self.assertEqual(len(listed["result"]["tools"]), 178)
 
     def test_initialize_and_catalog(self):
         response = self.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
@@ -176,9 +182,22 @@ class McpTests(unittest.TestCase):
                             "x86_assemble", "signature_generate", "pe_debug_info", "pe_resources",
                             "pe_runtime_functions", "elf_inspect", "macho_inspect", "binary_carve",
                             "struct_layout", "bounding_volume", "mesh_inspect", "convex_hull",
-                            "polygon_triangulate", "expression_evaluate", "curve_fit"})
+                            "polygon_triangulate", "expression_evaluate", "curve_fit", "batch"})
         for tool in tools:
             self.assertEqual(tool["inputSchema"]["type"], "object")
+        batch = next(tool for tool in tools if tool["name"] == "batch")
+        self.assertTrue(batch["annotations"]["readOnlyHint"])
+        props = batch["inputSchema"]["properties"]
+        self.assertTrue(props["compact"]["default"])
+        self.assertEqual(props["calls"]["maxItems"], 16)
+        reads = set(props["calls"]["items"]["properties"]["tool"]["enum"])
+        self.assertEqual(reads, {"file_stat", "file_hash", "file_read_range", "file_tail",
+                                 "file_find", "text_search", "structured_data_query", "structured_data_diff",
+                                 "diagnostics_parse", "test_results_parse", "archive_inspect"})
+        for tool in tools:
+            if tool["name"] in reads:
+                self.assertTrue(tool["annotations"]["readOnlyHint"])
+                self.assertFalse(tool["inputSchema"]["properties"]["compact"]["default"])
         pe = next(tool for tool in tools if tool["name"] == "pe_address_map")
         section_required = set(pe["inputSchema"]["properties"]["sections"]["items"]["required"])
         self.assertEqual(section_required, {"virtualAddress", "virtualSize", "pointerToRawData", "sizeOfRawData"})

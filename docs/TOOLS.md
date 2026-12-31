@@ -1,6 +1,6 @@
 # EveryMCP tool guide
 
-EveryMCP exposes 177 tools. This guide gives each tool's purpose and one practical use case. Call `tools/list` for the authoritative JSON schema, supported options, and current descriptions.
+EveryMCP exposes 178 tools. This guide gives each tool's purpose and one practical use case. Call `tools/list` for the authoritative JSON schema, supported options, and current descriptions.
 
 For MCP `2026-07-28`, `tools/list` includes the required `ttlMs` and `cacheScope` fields, allowing the static catalog to be cached for five minutes. Legacy `2025-06-18` responses retain their original shape.
 
@@ -11,6 +11,43 @@ A tool call uses the standard MCP envelope:
 ```
 
 For exact integer and binary operations, pass integer values as strings when the schema requests them. Vectors are numeric arrays. Matrix tools use row-major storage unless their description says otherwise. Local host tools run with the permissions of the account that starts the server. Windows-only tools are identified below.
+
+## Compact and batched reads
+
+Each tool below accepts `compact: true` to reduce response size. Omit it or pass `false` for the original result. The compact result is still JSON, including when the selected value is a string, number or null.
+
+| Tool | Compact result |
+| --- | --- |
+| `file_stat` | `kind` and `sizeBytes` |
+| `file_hash` | Digest string for the requested algorithm |
+| `file_read_range` | `data` and `bytesRead` |
+| `file_tail` | `text` and `nextCursor`, plus `rotated` and `truncated` when true |
+| `file_find` | `entries` as paths |
+| `text_search` | `matches` as `[path,line,column,text]` rows and any nonzero `skippedFiles` |
+| `structured_data_query` | Selected value, including any nested fields |
+| `structured_data_diff` | `totalChanges` and `changes` as `[kind,path,left,right]`. The kind distinguishes missing sides from explicit nulls. |
+| `diagnostics_parse` | `totalMatched` and `diagnostics` as `[file,line,column,severity,code,message]` |
+| `test_results_parse` | `total`, `failed`, `skipped` and `failures` as test names |
+| `archive_inspect` | `entries` as names, any nonzero `unsafeEntryCount` for the entire archive, and lists of `unsafePath` and `encrypted` names on this page when present |
+
+Compact results retain `limitReached` and `truncated` when true, and `nextOffset` when another page is available. Use full results for entry sizes, test failure messages, raw diagnostics or other omitted metadata.
+
+Use `batch` to run 1 to 16 independent reads from this table in one request, up to four at a time. It defaults to compact results. Set `compact: false` on the batch for full results or set `args.compact` on an individual read to override the batch setting. Use separate requests when a later call depends on an earlier result. For ordered commands use `command_pipeline`.
+
+Example arguments for `batch` in this repository
+
+```json
+{
+  "calls": [
+    {"tool":"structured_data_query","args":{"path":"Cargo.toml","pointer":"/package/name"}},
+    {"tool":"file_read_range","args":{"path":"README.md","offset":0,"length":10}}
+  ]
+}
+```
+
+The response text decodes to `{"results":["everymcp",{"data":"# EveryMCP","bytesRead":10}]}`. Results follow input order. A failed read returns a null slot and a message in `errors` keyed by the zero-based index, for example `{"results":["everymcp",null],"errors":{"1":"Cannot open file …"}}`. Check `errors` to distinguish a failure from a valid null. Successful batches omit `errors`.
+
+Each encoded result is limited to 256 KiB in a batch. Oversized results, unknown tools, nested batches and other unsupported calls produce indexed errors. Other reads still run. Narrow the request or call a tool individually for larger outputs. An invalid batch size or batch-level `compact` value fails the whole request.
 
 ## Collection limits
 

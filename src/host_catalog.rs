@@ -1,3 +1,4 @@
+use crate::host::batch::{MAX_CALLS, READS};
 use serde_json::{Value, json};
 
 type ToolSpec = (
@@ -971,6 +972,10 @@ pub fn append(tools: &mut Vec<Value>) {
     ];
     for &(name, description, required, optional, read_only, idempotent) in specs {
         crate::catalog::add_extra(tools, name, description, required, optional);
+        if let Some((_, hint)) = READS.iter().find(|(tool, _)| *tool == name) {
+            tools.last_mut().unwrap()["inputSchema"]["properties"]["compact"] =
+                json!({"type":"boolean","default":false,"description":hint});
+        }
         if matches!(name, "archive_inspect" | "directory_manifest" | "file_find") {
             tools.last_mut().unwrap()["inputSchema"]["properties"]["offset"] = json!({"type":"integer","minimum":0,"description":"Entry index from nextOffset; keep the same source and options."});
         }
@@ -986,4 +991,19 @@ pub fn append(tools: &mut Vec<Value>) {
             "openWorldHint": true
         });
     }
+    let names: Vec<_> = READS.iter().map(|&(name, _)| name).collect();
+    tools.push(json!({
+        "name": "batch",
+        "description": "Run 1–16 independent local reads in parallel. Ordered results, errors by zero-based index. Compact by default, 256 KiB per result.",
+        "inputSchema": {"type":"object","required":["calls"],"additionalProperties":false,
+            "properties":{
+                "compact":{"type":"boolean","default":true},
+                "calls":{"type":"array","minItems":1,"maxItems":MAX_CALLS,
+                    "items":{"type":"object","required":["tool","args"],"additionalProperties":false,
+                        "properties":{"tool":{"type":"string","enum":names},
+                                      "args":{"type":"object","additionalProperties":true}}}}
+            }
+        },
+        "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true}
+    }));
 }

@@ -114,4 +114,5 @@ fn test_results_parse_reads_tap() {
     assert_eq!(result["passed"], 1);
     assert_eq!(result["failed"], 1);
     assert_eq!(result["skipped"], 1);
+    assert_eq!(result["failures"][0]["name"], "second");
 }
