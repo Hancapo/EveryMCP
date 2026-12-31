@@ -5,10 +5,10 @@ use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
-pub fn execute(name: &str, args: &Value) -> Result<Value, String> {
+pub fn execute(name: &str, args: &Value, compact: bool) -> Result<Value, String> {
     match name {
         "file_tail" => tail(args),
-        "file_diff" => diff(args),
+        "file_diff" => diff(args, compact),
         "file_trash" => trash_file(args),
         "binary_pattern_search" => pattern_search(args),
         "image_inspect" => image_inspect(args),
@@ -107,11 +107,12 @@ fn tail(args: &Value) -> Result<Value, String> {
     } else {
         text
     };
-    let rows: Vec<&str> = text.lines().collect();
-    let output = rows[rows.len().saturating_sub(lines)..].join("\n");
+    let mut rows: Vec<_> = text.lines().rev().take(lines).collect();
+    rows.reverse();
+    let output = rows.join("\n");
     Ok(
         json!({"path":path.to_string_lossy(),"text":output,"nextCursor":size,"startOffset":start,
-        "truncated":truncated,"rotated":rotated,"lineCount":rows.len().min(lines)}),
+        "truncated":truncated,"rotated":rotated,"lineCount":rows.len()}),
     )
 }
 
@@ -123,7 +124,7 @@ fn read_bounded(path: &Path, max: u64) -> Result<Vec<u8>, String> {
     fs::read(path).map_err(|e| io_error("Cannot read file", e))
 }
 
-fn diff(args: &Value) -> Result<Value, String> {
+fn diff(args: &Value, compact: bool) -> Result<Value, String> {
     let left = Path::new(required_str(args, "leftPath")?);
     let right = Path::new(required_str(args, "rightPath")?);
     let mode = optional_str(args, "mode")?.unwrap_or("text");
@@ -135,14 +136,14 @@ fn diff(args: &Value) -> Result<Value, String> {
     let b = read_bounded(right, 8 * 1024 * 1024)?;
     let mut changes = Vec::new();
     let mut change_count = 0usize;
-    let preview = |line: Option<&&str>| {
+    let preview = |line: Option<&str>| {
         line.map(|value| {
-            let text: String = value.chars().take(512).collect();
-            if value.chars().count() > 512 {
-                format!("{text}…")
-            } else {
-                text
+            let mut chars = value.chars();
+            let mut text: String = chars.by_ref().take(512).collect();
+            if chars.next().is_some() {
+                text.push('…');
             }
+            text
         })
     };
     match mode {
@@ -151,13 +152,21 @@ fn diff(args: &Value) -> Result<Value, String> {
                 .map_err(|_| "Left file is not UTF-8; use mode=binary.".to_owned())?;
             let b = std::str::from_utf8(&b)
                 .map_err(|_| "Right file is not UTF-8; use mode=binary.".to_owned())?;
-            let al: Vec<_> = a.split('\n').collect();
-            let bl: Vec<_> = b.split('\n').collect();
-            for index in 0..al.len().max(bl.len()) {
-                if al.get(index) != bl.get(index) {
+            let mut al = a.split('\n');
+            let mut bl = b.split('\n');
+            for line in 1usize.. {
+                let (left, right) = (al.next(), bl.next());
+                if left.is_none() && right.is_none() {
+                    break;
+                }
+                if left != right {
                     change_count += 1;
                     if changes.len() < limit {
-                        changes.push(json!({"line":index+1,"left":preview(al.get(index)),"right":preview(bl.get(index))}));
+                        changes.push(if compact {
+                            json!([line, preview(left), preview(right)])
+                        } else {
+                            json!({"line":line,"left":preview(left),"right":preview(right)})
+                        });
                     }
                 }
             }
@@ -167,21 +176,31 @@ fn diff(args: &Value) -> Result<Value, String> {
                 if a.get(index) != b.get(index) {
                     change_count += 1;
                     if changes.len() < limit {
-                        changes.push(
-                            json!({"offset":index,"left":a.get(index).map(|v|format!("{v:02x}")),
-                        "right":b.get(index).map(|v|format!("{v:02x}"))}),
-                        );
+                        let left = a.get(index).map(|v| format!("{v:02x}"));
+                        let right = b.get(index).map(|v| format!("{v:02x}"));
+                        changes.push(if compact {
+                            json!([index, left, right])
+                        } else {
+                            json!({"offset":index,"left":left,"right":right})
+                        });
                     }
                 }
             }
         }
         _ => return Err("'mode' must be text or binary.".into()),
     }
-    Ok(
-        json!({"mode":mode,"equal":a==b,"changeCount":change_count,"changes":changes,
-        "truncated":change_count>limit,"leftSha256":super::files::digest_hex(&Sha256::digest(&a)),
-        "rightSha256":super::files::digest_hex(&Sha256::digest(&b))}),
-    )
+    let mut output = json!({"mode":mode,"equal":change_count==0,"changeCount":change_count,
+        "truncated":change_count>limit});
+    output["changes"] = Value::Array(changes);
+    if !compact {
+        output["leftSha256"] = Value::String(super::files::digest_hex(&Sha256::digest(&a)));
+        output["rightSha256"] = if change_count == 0 {
+            output["leftSha256"].clone()
+        } else {
+            Value::String(super::files::digest_hex(&Sha256::digest(&b)))
+        };
+    }
+    Ok(output)
 }
 
 fn trash_file(args: &Value) -> Result<Value, String> {

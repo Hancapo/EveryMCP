@@ -1,4 +1,5 @@
 mod archive;
+pub(crate) mod batch;
 mod binary_inspect;
 mod binary_tools;
 mod carve;
@@ -23,6 +24,7 @@ mod performance;
 mod process;
 mod process_dump;
 mod process_memory;
+mod read;
 mod reports;
 mod shell;
 mod wait;
@@ -33,8 +35,22 @@ mod workspace;
 use serde_json::Value;
 
 const MAX_COLLECTION_ENTRIES: usize = 100_000;
+pub(crate) const MAX_QUERY_POINTERS: usize = 64;
 
 pub fn execute(name: &str, args: &Value) -> Result<Value, String> {
+    if name == "batch" {
+        return batch::execute(args);
+    }
+    if name == "read" {
+        return read::execute(args);
+    }
+    if args.get("compact").is_some() {
+        return batch::read(name, args, false);
+    }
+    dispatch(name, args, false)
+}
+
+fn dispatch(name: &str, args: &Value, compact: bool) -> Result<Value, String> {
     match name {
         "process_start" | "process_run" | "process_get" | "process_list" | "process_tree"
         | "process_wait" | "process_output" | "process_input" | "process_stop" | "system_info" => {
@@ -59,7 +75,7 @@ pub fn execute(name: &str, args: &Value) -> Result<Value, String> {
         "performance_sample" => performance::sample(args),
         "file_find" | "text_search" | "file_stat" | "file_hash" | "file_read_range"
         | "file_write_atomic" | "file_copy_move" | "file_patch" | "directory_manifest" => {
-            files::execute(name, args)
+            files::execute(name, args, compact)
         }
         "archive_create" | "archive_extract" => archive::execute(name, args),
         "archive_inspect" | "archive_extract_selected" | "archive_test" => {
@@ -71,7 +87,7 @@ pub fn execute(name: &str, args: &Value) -> Result<Value, String> {
         | "file_trash"
         | "binary_pattern_search"
         | "image_inspect"
-        | "text_transcode" => file_extra::execute(name, args),
+        | "text_transcode" => file_extra::execute(name, args, compact),
         "pe_inspect" => binary_inspect::pe_inspect(args),
         "binary_carve" => carve::carve(args),
         "pe_debug_info" | "pe_resources" | "pe_runtime_functions" => pe_extra::execute(name, args),

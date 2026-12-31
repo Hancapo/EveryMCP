@@ -1,3 +1,4 @@
+use crate::host::batch::{MAX_CALLS, READS};
 use serde_json::{Value, json};
 
 type ToolSpec = (
@@ -468,9 +469,13 @@ pub fn append(tools: &mut Vec<Value>) {
         ),
         (
             "structured_data_query",
-            "Read JSON, TOML, YAML, XML or CSV and select a value using an RFC 6901 JSON Pointer.",
+            "Read JSON, TOML, YAML, XML or CSV. Use either pointer or pointers (RFC 6901, in result order).",
             &[("path", "string")],
-            &[("format", "string"), ("pointer", "string")],
+            &[
+                ("format", "string"),
+                ("pointer", "string"),
+                ("pointers", "string[]"),
+            ],
             true,
             true,
         ),
@@ -635,11 +640,12 @@ pub fn append(tools: &mut Vec<Value>) {
         ),
         (
             "file_find",
-            "Find files by basename wildcard under a root directory.",
+            "Find files by basename wildcard. Set relative for root-relative paths.",
             &[("root", "string")],
             &[
                 ("pattern", "string"),
                 ("recursive", "boolean"),
+                ("relative", "boolean"),
                 ("limit", "integerNumber"),
             ],
             true,
@@ -647,11 +653,12 @@ pub fn append(tools: &mut Vec<Value>) {
         ),
         (
             "text_search",
-            "Search UTF-8 files for literal or regex text and return line/column matches.",
+            "Search UTF-8 files by literal or regex. Set relative for root-relative paths.",
             &[("root", "string"), ("pattern", "string")],
             &[
                 ("regex", "boolean"),
                 ("caseSensitive", "boolean"),
+                ("relative", "boolean"),
                 ("limit", "integerNumber"),
             ],
             true,
@@ -971,6 +978,15 @@ pub fn append(tools: &mut Vec<Value>) {
     ];
     for &(name, description, required, optional, read_only, idempotent) in specs {
         crate::catalog::add_extra(tools, name, description, required, optional);
+        if name == "structured_data_query" {
+            let schema = &mut tools.last_mut().unwrap()["inputSchema"];
+            schema["properties"]["pointers"]["minItems"] = json!(1);
+            schema["properties"]["pointers"]["maxItems"] = json!(crate::host::MAX_QUERY_POINTERS);
+        }
+        if let Some((_, hint)) = READS.iter().find(|(tool, _)| *tool == name) {
+            tools.last_mut().unwrap()["inputSchema"]["properties"]["compact"] =
+                json!({"type":"boolean","default":false,"description":hint});
+        }
         if matches!(name, "archive_inspect" | "directory_manifest" | "file_find") {
             tools.last_mut().unwrap()["inputSchema"]["properties"]["offset"] = json!({"type":"integer","minimum":0,"description":"Entry index from nextOffset; keep the same source and options."});
         }
@@ -986,4 +1002,29 @@ pub fn append(tools: &mut Vec<Value>) {
             "openWorldHint": true
         });
     }
+    let names: Vec<_> = READS.iter().map(|&(name, _)| name).collect();
+    let query = json!({"type":"array","minItems":2,"maxItems":4,
+        "items":{"oneOf":[{"type":"string"},{"type":"integer","minimum":0}]}});
+    tools.push(json!({
+        "name":"read",
+        "description":"One [op,path,...] or 1–16 tuples. Returns a value or ordered results with indexed errors. Warnings retain metadata. 256 KiB each. Use size, hash, get + pointer, tail + lines, range + offset,length, find + glob, search + literal (both relative), diagnostics, failures, zip, diff + path (text), changes + path (structured), manifest, usage, projects.",
+        "inputSchema":{"type":"object","required":["queries"],"additionalProperties":false,
+            "properties":{"queries":{"oneOf":[query,
+                {"type":"array","minItems":1,"maxItems":MAX_CALLS,"items":query}]}}},
+        "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true}
+    }));
+    tools.push(json!({
+        "name": "batch",
+        "description": "Run 1–16 independent local reads in parallel. Ordered results, errors by zero-based index. Compact by default, 256 KiB per result.",
+        "inputSchema": {"type":"object","required":["calls"],"additionalProperties":false,
+            "properties":{
+                "compact":{"type":"boolean","default":true},
+                "calls":{"type":"array","minItems":1,"maxItems":MAX_CALLS,
+                    "items":{"type":"object","required":["tool","args"],"additionalProperties":false,
+                        "properties":{"tool":{"type":"string","enum":names},
+                                      "args":{"type":"object","additionalProperties":true}}}}
+            }
+        },
+        "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true}
+    }));
 }

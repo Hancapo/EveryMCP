@@ -11,16 +11,16 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 use walkdir::WalkDir;
 
-pub fn execute(name: &str, args: &Value) -> Result<Value, String> {
+pub fn execute(name: &str, args: &Value, compact: bool) -> Result<Value, String> {
     match name {
-        "file_find" => find(args),
-        "text_search" => search(args),
+        "file_find" => find(args, compact),
+        "text_search" => search(args, compact),
         "file_stat" => stat(args),
         "file_hash" => hash(args),
         "file_read_range" => read_range(args),
         "file_write_atomic" => write_atomic(args),
         "file_patch" => patch(args),
-        "directory_manifest" => manifest(args),
+        "directory_manifest" => manifest(args, compact),
         "file_copy_move" => copy_move(args),
         _ => unreachable!(),
     }
@@ -63,13 +63,24 @@ fn wildcard(pattern: &str) -> Result<regex::Regex, String> {
         .map_err(|e| io_error("Invalid wildcard", e))
 }
 
-fn find(args: &Value) -> Result<Value, String> {
+fn result_path<'a>(root: &Path, path: &'a Path, relative: bool) -> &'a Path {
+    if !relative {
+        return path;
+    }
+    if path == root {
+        return path.file_name().map(Path::new).unwrap_or(path);
+    }
+    path.strip_prefix(root).unwrap_or(path)
+}
+
+fn find(args: &Value, compact: bool) -> Result<Value, String> {
     let root = Path::new(required_str(args, "root")?);
     if !root.is_dir() {
         return Err("'root' must be an existing directory.".into());
     }
     let pattern = wildcard(optional_str(args, "pattern")?.unwrap_or("*"))?;
     let recursive = optional_bool(args, "recursive", true)?;
+    let relative = optional_bool(args, "relative", false)?;
     let limit = optional_u64(args, "limit", 100, 1000)? as usize;
     let offset = optional_u64(args, "offset", 0, usize::MAX as u64)? as usize;
     if limit == 0 {
@@ -94,17 +105,42 @@ fn find(args: &Value) -> Result<Value, String> {
             more = true;
             break;
         }
+        let path = result_path(root, entry.path(), relative).to_string_lossy();
+        if compact {
+            entries.push(Value::String(path.into_owned()));
+            continue;
+        }
         let meta = entry
             .metadata()
             .map_err(|e| io_error("Cannot stat entry", e))?;
-        entries.push(json!({"path":entry.path().to_string_lossy(),"isDirectory":meta.is_dir(),"sizeBytes":meta.len()}));
+        entries.push(json!({"path":path,"isDirectory":meta.is_dir(),"sizeBytes":meta.len()}));
     }
     Ok(
         json!({"nextOffset":if more {Some(offset+entries.len())}else{None},"offset":offset,"entries":entries,"limitReached":more}),
     )
 }
 
-fn search(args: &Value) -> Result<Value, String> {
+// Search each remaining suffix once, skipping nonmatching lines and any later hits
+// on the same line. Only use this for literals that cannot cross a line boundary.
+fn literal_hits<'a>(
+    mut rest: &'a str,
+    pattern: &'a regex::Regex,
+) -> impl Iterator<Item = (usize, &'a str, usize)> {
+    let mut number = 0;
+    std::iter::from_fn(move || {
+        let hit = pattern.find(rest)?.start();
+        let start = rest[..hit].rfind('\n').map_or(0, |i| i + 1);
+        number += rest[..start].lines().count() + 1;
+        let (line, tail) = match rest[start..].split_once('\n') {
+            Some((line, tail)) => (line.strip_suffix('\r').unwrap_or(line), tail),
+            None => (&rest[start..], ""),
+        };
+        rest = tail;
+        Some((number, line, hit - start))
+    })
+}
+
+fn search(args: &Value, compact: bool) -> Result<Value, String> {
     let root = Path::new(required_str(args, "root")?);
     if !root.exists() {
         return Err("'root' does not exist.".into());
@@ -115,6 +151,7 @@ fn search(args: &Value) -> Result<Value, String> {
     }
     let use_regex = optional_bool(args, "regex", false)?;
     let case_sensitive = optional_bool(args, "caseSensitive", true)?;
+    let relative = optional_bool(args, "relative", false)?;
     let limit = optional_u64(args, "limit", 100, 1000)? as usize;
     if limit == 0 {
         return Err("'limit' must be at least 1.".into());
@@ -149,15 +186,30 @@ fn search(args: &Value) -> Result<Value, String> {
             skipped += 1;
             continue;
         };
-        for (line_index, line) in content.lines().enumerate() {
-            if let Some(hit) = pattern.find(line) {
-                matches.push(json!({"path":entry.path().to_string_lossy(),"line":line_index+1,"column":line[..hit.start()].chars().count()+1,"text":line.chars().take(500).collect::<String>()}));
-                if matches.len() >= limit {
-                    return Ok(
-                        json!({"matches":matches,"limitReached":true,"skippedFiles":skipped}),
-                    );
-                }
-            }
+        let path = result_path(root, entry.path(), relative).to_string_lossy();
+        let record = |(number, line, offset): (usize, &str, usize)| {
+            let column = line[..offset].chars().count() + 1;
+            let text: String = line.chars().take(500).collect();
+            matches.push(if compact {
+                json!([path, number, column, text])
+            } else {
+                json!({"path":path,"line":number,"column":column,"text":text})
+            });
+            matches.len() >= limit
+        };
+        let reached = if use_regex || needle.contains(['\r', '\n']) {
+            content
+                .lines()
+                .enumerate()
+                .filter_map(|(index, line)| {
+                    pattern.find(line).map(|hit| (index + 1, line, hit.start()))
+                })
+                .any(record)
+        } else {
+            literal_hits(content, &pattern).any(record)
+        };
+        if reached {
+            return Ok(json!({"matches":matches,"limitReached":true,"skippedFiles":skipped}));
         }
     }
     Ok(json!({"matches":matches,"limitReached":false,"skippedFiles":skipped}))
@@ -211,7 +263,7 @@ fn hash(args: &Value) -> Result<Value, String> {
     Ok(json!({"algorithm":algorithm,"digest":digest,"bytesHashed":count}))
 }
 
-pub(super) fn manifest(args: &Value) -> Result<Value, String> {
+pub(super) fn manifest(args: &Value, compact: bool) -> Result<Value, String> {
     let root = Path::new(required_str(args, "root")?);
     if !root.is_dir() {
         return Err("'root' must be an existing directory.".into());
@@ -254,8 +306,9 @@ pub(super) fn manifest(args: &Value) -> Result<Value, String> {
         } else {
             "symlink"
         };
-        let metadata =
-            fs::symlink_metadata(entry.path()).map_err(|e| io_error("Cannot inspect entry", e))?;
+        let metadata = entry
+            .metadata()
+            .map_err(|e| io_error("Cannot inspect entry", e))?;
         let size = if kind == "file" { metadata.len() } else { 0 };
         let digest = if kind == "file" && hash_files {
             Some(hash_file(entry.path(), "sha256")?.0)
@@ -269,11 +322,17 @@ pub(super) fn manifest(args: &Value) -> Result<Value, String> {
         if kind == "directory" {
             directory_count += 1;
         }
-        entries.push(json!({"path":relative,"kind":kind,"sizeBytes":size,"modifiedUnixMs":modified_ms(&metadata),"sha256":digest}));
+        entries.push(if !compact {
+            json!({"path":relative,"kind":kind,"sizeBytes":size,"modifiedUnixMs":modified_ms(&metadata),"sha256":digest})
+        } else if hash_files {
+            json!([relative, kind, size, digest])
+        } else {
+            json!([relative, kind, size])
+        });
     }
-    Ok(
-        json!({"root":root.to_string_lossy(),"nextOffset":if limit_reached{Some(offset+entries.len())}else{None},"offset":offset,"entries":entries,"fileCount":file_count,"directoryCount":directory_count,"totalBytes":total_bytes,"limitReached":limit_reached}),
-    )
+    let mut result = json!({"root":root.to_string_lossy(),"nextOffset":if limit_reached{Some(offset+entries.len())}else{None},"offset":offset,"fileCount":file_count,"directoryCount":directory_count,"totalBytes":total_bytes,"limitReached":limit_reached});
+    result["entries"] = Value::Array(entries);
+    Ok(result)
 }
 
 fn read_range(args: &Value) -> Result<Value, String> {

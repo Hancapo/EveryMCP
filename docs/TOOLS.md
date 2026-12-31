@@ -1,6 +1,6 @@
 # EveryMCP tool guide
 
-EveryMCP exposes 177 tools. This guide gives each tool's purpose and one practical use case. Call `tools/list` for the authoritative JSON schema, supported options, and current descriptions.
+EveryMCP exposes 179 tools. This guide gives each tool's purpose and one practical use case. Call `tools/list` for the authoritative JSON schema, supported options, and current descriptions.
 
 For MCP `2026-07-28`, `tools/list` includes the required `ttlMs` and `cacheScope` fields, allowing the static catalog to be cached for five minutes. Legacy `2025-06-18` responses retain their original shape.
 
@@ -11,6 +11,80 @@ A tool call uses the standard MCP envelope:
 ```
 
 For exact integer and binary operations, pass integer values as strings when the schema requests them. Vectors are numeric arrays. Matrix tools use row-major storage unless their description says otherwise. Local host tools run with the permissions of the account that starts the server. Windows-only tools are identified below.
+
+## Short queries
+
+Use `read` for a specific value from a local file or directory. A single tuple such as `{"queries":["get","Cargo.toml","/package/name"]}` returns the JSON value `"everymcp"`. Pass a list of 1–16 independent tuples for ordered results. For example, the following arguments return `{"results":["everymcp","2024"]}` in this repository.
+
+```json
+{"queries":[["get","Cargo.toml","/package/name"],["get","Cargo.toml","/package/edition"]]}
+```
+
+| Query | Normal result |
+| --- | --- |
+| `["size",path]` | File size in bytes. Non-files retain their kind. |
+| `["hash",path]` | SHA-256 digest |
+| `["get",path,pointer]` | Value at the RFC 6901 pointer, including null. Use an empty pointer for the document. |
+| `["tail",path,lines]` | Last lines as a string |
+| `["range",path,offset,length]` | UTF-8 `data` and `bytesRead` |
+| `["find",root,glob]` | Recursive matches as relative paths |
+| `["search",root,literal]` | Case-sensitive `[relativePath,line,column,text]` rows |
+| `["diagnostics",path]` | `[file,line,column,severity,code,message]` rows |
+| `["failures",path]` | Failed test names. Reports with skips or no tests retain their counts. |
+| `["zip",archive]` | ZIP entry names |
+| `["diff",leftPath,rightPath]` | Text changes as `[line,left,right]` |
+| `["changes",leftPath,rightPath]` | Structured changes as `[kind,pointer,left,right]` |
+| `["manifest",root]`, `["usage",root]` | Compact directory manifest or size summary |
+| `["projects",root]` | `[path,git,manifests]` rows |
+
+Incomplete reads, skipped files, archive warnings and pagination retain the [compact result object](#compact-and-batched-reads) in place of the normal value. A selected JSON value is always returned as data. A single failed query returns a tool error. In a list, check `errors` by zero-based index to distinguish a failed slot from a valid null. The per-result limit is 256 KiB.
+
+Use `batch` or the named tools for custom options, metadata, cursors or additional pages. To read several settings from the same document in one parse, prefer `structured_data_query` with `pointers`.
+
+## Compact and batched reads
+
+Each tool below accepts `compact: true` to reduce response size. Omit it or pass `false` for the original result. The compact result is still JSON, including when the selected value is a string, number or null.
+
+| Tool | Compact result |
+| --- | --- |
+| `file_stat` | `kind` and `sizeBytes` |
+| `file_hash` | Digest string for the requested algorithm |
+| `file_read_range` | `data` and `bytesRead` |
+| `file_tail` | `text` and `nextCursor`, plus `rotated` and `truncated` when true |
+| `file_diff` | `mode`, `equal`, `changeCount` and `changes` as `[position,left,right]` without hashes. Text positions are one-based line numbers. Binary positions are zero-based byte offsets. |
+| `directory_manifest` | File, directory and byte counts plus `entries` as `[path,kind,sizeBytes]`. With `hashFiles: true` a fourth field holds the SHA-256 digest or null for non-files. |
+| `directory_size` | File, directory and byte totals with `largestFiles` and `largestDirectories` as `[path,sizeBytes]` rows |
+| `workspace_scan` | `totalMatched` and `projects` as `[path,git,manifests]` rows |
+| `file_find` | `entries` as paths |
+| `text_search` | `matches` as `[path,line,column,text]` rows and any nonzero `skippedFiles` |
+| `structured_data_query` | Selected value, or an ordered array when using `pointers` |
+| `structured_data_diff` | `totalChanges` and `changes` as `[kind,path,left,right]`. The kind distinguishes missing sides from explicit nulls. |
+| `diagnostics_parse` | `totalMatched` and `diagnostics` as `[file,line,column,severity,code,message]` |
+| `test_results_parse` | `total`, `failed`, `skipped` and `failures` as test names |
+| `archive_inspect` | `entries` as names, any nonzero `unsafeEntryCount` for the entire archive, and lists of `unsafePath` and `encrypted` names on this page when present |
+
+Compact results retain `limitReached` and `truncated` when true, and `nextOffset` when another page is available. Use full results for entry sizes, test failure messages, raw diagnostics or other omitted metadata.
+
+Use `relative: true` with `file_find` or `text_search` to avoid repeating the search root in every path. For a single file, `text_search` returns its basename. This works with full and compact output. Keep the same root when resuming a page.
+
+For several settings in one file, pass `pointers` to `structured_data_query`. One parse serves 1–64 RFC 6901 pointers in request order, including duplicates. The full response contains `pointers` and the array in `value`. A missing path fails the query with the pointer index. Use either `pointer` or `pointers`. Omitting both returns the entire document. The 1 MiB result limit applies to the whole selection.
+
+Use `batch` to run 1 to 16 independent reads from this table in one request, up to four at a time. It defaults to compact results. Set `compact: false` on the batch for full results or set `args.compact` on an individual read to override the batch setting. Use separate requests when a later call depends on an earlier result. For ordered commands use `command_pipeline`.
+
+Example arguments for `batch` in this repository
+
+```json
+{
+  "calls": [
+    {"tool":"structured_data_query","args":{"path":"Cargo.toml","pointers":["/package/name","/package/edition"]}},
+    {"tool":"file_read_range","args":{"path":"README.md","offset":0,"length":10}}
+  ]
+}
+```
+
+The response text decodes to `{"results":[["everymcp","2024"],{"data":"# EveryMCP","bytesRead":10}]}`. Results follow input order. A failed read returns a null slot and a message in `errors` keyed by the zero-based index, for example `{"results":[["everymcp","2024"],null],"errors":{"1":"Cannot open file …"}}`. Check `errors` to distinguish a failure from a valid null. Successful batches omit `errors`.
+
+Each encoded result is limited to 256 KiB in a batch. Oversized results, unknown tools, nested batches and other unsupported calls produce indexed errors. Other reads still run. Narrow the request or call a tool individually for larger outputs. An invalid batch size or batch-level `compact` value fails the whole request.
 
 ## Collection limits
 

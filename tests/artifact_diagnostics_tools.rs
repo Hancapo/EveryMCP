@@ -114,4 +114,24 @@ fn test_results_parse_reads_tap() {
     assert_eq!(result["passed"], 1);
     assert_eq!(result["failed"], 1);
     assert_eq!(result["skipped"], 1);
+    assert_eq!(result["failures"][0]["name"], "second");
+}
+
+#[test]
+fn compiler_filters_keep_notes_fatal_errors_and_pending_rust_locations() {
+    let text = "12:00:01 building normal output\nerror[E0308]: wrong type\nprogress: 50%\n  --> src/main.rs:10:5\nfoo.h:4: note: declared here\nfoo.cpp(2): fatal error C1083: missing header\nCMake Warning at CMakeLists.txt:7 (message): check options\nwarning: finished\n";
+    let result = call("diagnostics_parse", json!({"text":text,"compact":true}));
+    let rows = &result["diagnostics"];
+    assert_eq!(result["totalMatched"], 5);
+    assert_eq!(
+        rows[0],
+        json!(["src/main.rs", 10, 5, "error", "E0308", "wrong type"])
+    );
+    assert_eq!(rows[1][3], "note");
+    assert_eq!(rows[2][3], "fatal error");
+    assert_eq!(rows[3][3], "warning");
+    assert_eq!(
+        rows[4],
+        json!([null, null, null, "warning", null, "finished"])
+    );
 }

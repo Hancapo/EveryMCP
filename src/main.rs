@@ -13,7 +13,7 @@ mod math;
 mod ops;
 
 use serde_json::{Value, json};
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, BufWriter, Write};
 
 const LEGACY_PROTOCOL_VERSION: &str = "2025-06-18";
 const MODERN_PROTOCOL_VERSION: &str = "2026-07-28";
@@ -23,7 +23,7 @@ fn main() -> io::Result<()> {
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut reader = stdin.lock();
-    let mut writer = stdout.lock();
+    let mut writer = BufWriter::with_capacity(64 * 1024, stdout.lock());
     let tools = catalog::list();
     let mut line = String::new();
     loop {
@@ -37,7 +37,8 @@ fn main() -> io::Result<()> {
             process(&line, &tools)
         };
         if let Some(response) = response {
-            writeln!(writer, "{response}")?;
+            serde_json::to_writer(&mut writer, &response)?;
+            writer.write_all(b"\n")?;
             writer.flush()?;
         }
     }
@@ -167,11 +168,9 @@ fn call(id: Value, request: &Value, tools: &[Value], modern: bool) -> Value {
         Ok(output) => (output.to_string(), false),
         Err(message) => (message, true),
     };
-    result(
-        id,
-        json!({"content":[{"type":"text","text":text}],"isError":is_error}),
-        modern,
-    )
+    let mut output = json!({"content":[{"type":"text"}],"isError":is_error});
+    output["content"][0]["text"] = Value::String(text);
+    result(id, output, modern)
 }
 
 fn result(id: Value, mut output: Value, modern: bool) -> Value {
@@ -184,7 +183,9 @@ fn result(id: Value, mut output: Value, modern: bool) -> Value {
             }}),
         );
     }
-    json!({"jsonrpc":"2.0","id":id,"result":output})
+    let mut response = json!({"jsonrpc":"2.0","id":id});
+    response["result"] = output;
+    response
 }
 fn error(id: Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})

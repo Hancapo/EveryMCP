@@ -232,3 +232,107 @@ fn dependency_inventory_reads_nuget_and_local_python_install() {
         .unwrap();
     assert_eq!(python["dependencies"][0]["installedVersion"], "2.32.0");
 }
+
+#[test]
+fn multiple_pointers_preserve_order_nulls_and_exact_numbers() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("settings.json");
+    let source = r#"{"a/b":{"~":null},"long":18446744073709551617,"v":["first","second"]}"#;
+    std::fs::write(&path, source).unwrap();
+    let pointers = json!(["/v/1", "/a~1b/~0", "/long", "/v/1", ""]);
+    let full = call(
+        "structured_data_query",
+        json!({"path":path,"pointers":pointers}),
+    );
+    assert_eq!(full["pointers"], pointers);
+    assert_eq!(full["value"][0], "second");
+    assert!(full["value"][1].is_null());
+    assert_eq!(full["value"][2].to_string(), "18446744073709551617");
+    assert_eq!(full["value"][3], "second");
+    assert_eq!(
+        full["value"][4],
+        serde_json::from_str::<serde_json::Value>(source).unwrap()
+    );
+    let compact = call(
+        "structured_data_query",
+        json!({"path":path,"pointers":pointers,"compact":true}),
+    );
+    assert_eq!(compact, full["value"]);
+    let batch = call(
+        "batch",
+        json!({"calls":[
+            {"tool":"structured_data_query","args":{"path":path,"pointers":["/long","/missing"]}},
+            {"tool":"structured_data_query","args":{"path":path,"pointers":["/v/0","/v/1"]}}
+        ]}),
+    );
+    assert!(
+        batch["errors"]["0"]
+            .as_str()
+            .unwrap()
+            .contains("pointers[1]")
+    );
+    assert_eq!(batch["results"][1], json!(["first", "second"]));
+}
+
+#[test]
+fn multi_query_rejects_conflicts_and_bounds_repeated_values() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("data.json");
+    std::fs::write(&path, r#"{"name":"a"}"#).unwrap();
+    for args in [
+        json!({"pointer":"","pointers":[""]}),
+        json!({"pointers":false}),
+        json!({"pointers":[]}),
+        json!({"pointers":[null]}),
+        json!({"pointers":vec!["/name";65]}),
+        json!({"pointers":["bad"]}),
+    ] {
+        let mut args = args;
+        args["path"] = json!(path);
+        assert_eq!(
+            common::response("structured_data_query", args)["result"]["isError"],
+            true
+        );
+    }
+    let values = call(
+        "structured_data_query",
+        json!({"path":path,"pointers":vec!["/name";64],"compact":true}),
+    );
+    assert_eq!(values.as_array().unwrap().len(), 64);
+    // Escapes count toward the encoded cap even when the decoded text would fit.
+    std::fs::write(&path, json!({"data":"\n".repeat(270_000)}).to_string()).unwrap();
+    let over = common::response(
+        "structured_data_query",
+        json!({"path":path,"pointers":["/data","/data"]}),
+    );
+    assert_eq!(over["result"]["isError"], true);
+    assert!(
+        over["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("1 MiB")
+    );
+}
+
+#[test]
+fn escaped_reserved_keys_are_rejected_but_strings_are_preserved() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("data.json");
+    std::fs::write(
+        &path,
+        r#"{"safe":"$serde_json::private::Number","é":"\u00e9"}"#,
+    )
+    .unwrap();
+    let result = call("structured_data_query", json!({"path":path,"compact":true}));
+    assert_eq!(result["safe"], "$serde_json::private::Number");
+    assert_eq!(result["é"], "é");
+    std::fs::write(
+        &path,
+        r#"{"nested":{"$serde\u005fjson::private::Number":"1"}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        common::response("structured_data_query", json!({"path":path}))["result"]["isError"],
+        true
+    );
+}

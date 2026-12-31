@@ -19,7 +19,9 @@ pub fn execute(name: &str, args: &Value) -> Result<Value, String> {
         return Err("Tool arguments must be an object.".into());
     }
     match name {
-        "process_start"
+        "batch"
+        | "read"
+        | "process_start"
         | "process_run"
         | "process_get"
         | "process_list"

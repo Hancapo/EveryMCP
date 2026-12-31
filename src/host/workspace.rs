@@ -81,18 +81,22 @@ pub(super) fn project_map(
         if entry.depth() == 0 {
             continue;
         }
-        let parent = entry.path().parent().unwrap_or(root).to_path_buf();
+        let parent = entry.path().parent().unwrap_or(root);
         if entry.file_type().is_dir() && entry.path().join(".git").exists() {
             found.entry(entry.path().to_path_buf()).or_default().1 = true;
         }
         if entry.file_type().is_file() && name == ".git" {
-            found.entry(parent).or_default().1 = true;
+            found.entry(parent.to_path_buf()).or_default().1 = true;
         } else if entry.file_type().is_file()
             && (MANIFESTS.contains(&name.as_ref())
                 || name.ends_with(".sln")
                 || name.ends_with(".csproj"))
         {
-            found.entry(parent).or_default().0.insert(name.into_owned());
+            found
+                .entry(parent.to_path_buf())
+                .or_default()
+                .0
+                .insert(name.into_owned());
         }
     }
     Ok(found)
