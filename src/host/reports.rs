@@ -2,6 +2,7 @@ use super::{data, optional_str, optional_u64, required_str};
 use regex::Regex;
 use serde_json::{Value, json};
 use std::path::Path;
+use std::sync::LazyLock;
 
 pub fn execute(name: &str, args: &Value) -> Result<Value, String> {
     match name {
@@ -25,24 +26,42 @@ fn diagnostics(args: &Value) -> Result<Value, String> {
         return Err("Diagnostic input exceeds 8 MiB.".into());
     }
     let limit = optional_u64(args, "limit", 100, 1000)? as usize;
-    let msvc = Regex::new(r"^(?P<file>.+?)\((?P<line>\d+)(?:,(?P<column>\d+))?\):\s*(?P<severity>fatal error|error|warning|note)\s*(?P<code>[A-Za-z]+\d+)?\s*:\s*(?P<message>.+)$").unwrap();
-    let gcc = Regex::new(r"^(?P<file>.+?):(?P<line>\d+)(?::(?P<column>\d+))?:\s*(?P<severity>fatal error|error|warning|note):\s*(?P<message>.+)$").unwrap();
-    let cmake = Regex::new(r"^CMake (?P<severity>Error|Warning) at (?P<file>.+?):(?P<line>\d+)(?: \([^)]+\))?:\s*(?P<message>.+)$").unwrap();
-    let rust_head =
+    static MSVC: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?P<file>.+?)\((?P<line>\d+)(?:,(?P<column>\d+))?\):\s*(?P<severity>fatal error|error|warning|note)\s*(?P<code>[A-Za-z]+\d+)?\s*:\s*(?P<message>.+)$").unwrap()
+    });
+    static GCC: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?P<file>.+?):(?P<line>\d+)(?::(?P<column>\d+))?:\s*(?P<severity>fatal error|error|warning|note):\s*(?P<message>.+)$").unwrap()
+    });
+    static CMAKE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^CMake (?P<severity>Error|Warning) at (?P<file>.+?):(?P<line>\d+)(?: \([^)]+\))?:\s*(?P<message>.+)$").unwrap()
+    });
+    static RUST_HEAD: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^(?P<severity>error|warning)(?:\[(?P<code>[^]]+)\])?:\s*(?P<message>.+)$")
-            .unwrap();
-    let rust_location =
-        Regex::new(r"^\s*-->\s*(?P<file>.+?):(?P<line>\d+):(?P<column>\d+)\s*$").unwrap();
+            .unwrap()
+    });
+    static RUST_LOCATION: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^\s*-->\s*(?P<file>.+?):(?P<line>\d+):(?P<column>\d+)\s*$").unwrap()
+    });
     let mut diagnostics = Vec::new();
     let mut total = 0usize;
     let mut pending_rust: Option<(String, Option<String>, String)> = None;
     for raw_line in source.lines() {
+        // All formats require a colon. Preserve rustc location lines even without a severity.
+        if !raw_line.contains(':')
+            || !(raw_line.contains("error")
+                || raw_line.contains("warning")
+                || raw_line.contains("note")
+                || raw_line.starts_with("CMake ")
+                || pending_rust.is_some() && raw_line.trim_start().starts_with("-->"))
+        {
+            continue;
+        }
         let line = raw_line.trim_end();
         let mut item = None;
-        if let Some(caps) = msvc
+        if let Some(caps) = MSVC
             .captures(line)
-            .or_else(|| gcc.captures(line))
-            .or_else(|| cmake.captures(line))
+            .or_else(|| GCC.captures(line))
+            .or_else(|| CMAKE.captures(line))
         {
             let severity = caps
                 .name("severity")
@@ -60,14 +79,15 @@ fn diagnostics(args: &Value) -> Result<Value, String> {
                 "message":caps.name("message").map(|m|m.as_str().trim()),"raw":line.chars().take(4096).collect::<String>()}),
             );
             pending_rust = None;
-        } else if let Some(caps) = rust_location.captures(line) {
-            if let Some((severity, code, message)) = pending_rust.take() {
-                item = Some(json!({"file":caps.name("file").map(|m|m.as_str()),
+        } else if pending_rust.is_some()
+            && let Some(caps) = RUST_LOCATION.captures(line)
+            && let Some((severity, code, message)) = pending_rust.take()
+        {
+            item = Some(json!({"file":caps.name("file").map(|m|m.as_str()),
                     "line":caps.name("line").and_then(|m|m.as_str().parse::<u64>().ok()),
                     "column":caps.name("column").and_then(|m|m.as_str().parse::<u64>().ok()),
                     "severity":severity,"code":code,"message":message,"raw":line.chars().take(4096).collect::<String>()}));
-            }
-        } else if let Some(caps) = rust_head.captures(line) {
+        } else if let Some(caps) = RUST_HEAD.captures(line) {
             if let Some((severity, code, message)) = pending_rust.take() {
                 total += 1;
                 if diagnostics.len() < limit {

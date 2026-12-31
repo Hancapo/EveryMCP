@@ -22,15 +22,23 @@ Each tool below accepts `compact: true` to reduce response size. Omit it or pass
 | `file_hash` | Digest string for the requested algorithm |
 | `file_read_range` | `data` and `bytesRead` |
 | `file_tail` | `text` and `nextCursor`, plus `rotated` and `truncated` when true |
+| `file_diff` | `mode`, `equal`, `changeCount` and `changes` as `[position,left,right]` without hashes. Text positions are one-based line numbers. Binary positions are zero-based byte offsets. |
+| `directory_manifest` | File, directory and byte counts plus `entries` as `[path,kind,sizeBytes]`. With `hashFiles: true` a fourth field holds the SHA-256 digest or null for non-files. |
+| `directory_size` | File, directory and byte totals with `largestFiles` and `largestDirectories` as `[path,sizeBytes]` rows |
+| `workspace_scan` | `totalMatched` and `projects` as `[path,git,manifests]` rows |
 | `file_find` | `entries` as paths |
 | `text_search` | `matches` as `[path,line,column,text]` rows and any nonzero `skippedFiles` |
-| `structured_data_query` | Selected value, including any nested fields |
+| `structured_data_query` | Selected value, or an ordered array when using `pointers` |
 | `structured_data_diff` | `totalChanges` and `changes` as `[kind,path,left,right]`. The kind distinguishes missing sides from explicit nulls. |
 | `diagnostics_parse` | `totalMatched` and `diagnostics` as `[file,line,column,severity,code,message]` |
 | `test_results_parse` | `total`, `failed`, `skipped` and `failures` as test names |
 | `archive_inspect` | `entries` as names, any nonzero `unsafeEntryCount` for the entire archive, and lists of `unsafePath` and `encrypted` names on this page when present |
 
 Compact results retain `limitReached` and `truncated` when true, and `nextOffset` when another page is available. Use full results for entry sizes, test failure messages, raw diagnostics or other omitted metadata.
+
+Use `relative: true` with `file_find` or `text_search` to avoid repeating the search root in every path. For a single file, `text_search` returns its basename. This works with full and compact output. Keep the same root when resuming a page.
+
+For several settings in one file, pass `pointers` to `structured_data_query`. One parse serves 1–64 RFC 6901 pointers in request order, including duplicates. The full response contains `pointers` and the array in `value`. A missing path fails the query with the pointer index. Use either `pointer` or `pointers`. Omitting both returns the entire document. The 1 MiB result limit applies to the whole selection.
 
 Use `batch` to run 1 to 16 independent reads from this table in one request, up to four at a time. It defaults to compact results. Set `compact: false` on the batch for full results or set `args.compact` on an individual read to override the batch setting. Use separate requests when a later call depends on an earlier result. For ordered commands use `command_pipeline`.
 
@@ -39,13 +47,13 @@ Example arguments for `batch` in this repository
 ```json
 {
   "calls": [
-    {"tool":"structured_data_query","args":{"path":"Cargo.toml","pointer":"/package/name"}},
+    {"tool":"structured_data_query","args":{"path":"Cargo.toml","pointers":["/package/name","/package/edition"]}},
     {"tool":"file_read_range","args":{"path":"README.md","offset":0,"length":10}}
   ]
 }
 ```
 
-The response text decodes to `{"results":["everymcp",{"data":"# EveryMCP","bytesRead":10}]}`. Results follow input order. A failed read returns a null slot and a message in `errors` keyed by the zero-based index, for example `{"results":["everymcp",null],"errors":{"1":"Cannot open file …"}}`. Check `errors` to distinguish a failure from a valid null. Successful batches omit `errors`.
+The response text decodes to `{"results":[["everymcp","2024"],{"data":"# EveryMCP","bytesRead":10}]}`. Results follow input order. A failed read returns a null slot and a message in `errors` keyed by the zero-based index, for example `{"results":[["everymcp","2024"],null],"errors":{"1":"Cannot open file …"}}`. Check `errors` to distinguish a failure from a valid null. Successful batches omit `errors`.
 
 Each encoded result is limited to 256 KiB in a batch. Oversized results, unknown tools, nested batches and other unsupported calls produce indexed errors. Other reads still run. Narrow the request or call a tool individually for larger outputs. An invalid batch size or batch-level `compact` value fails the whole request.
 

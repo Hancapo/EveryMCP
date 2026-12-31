@@ -1,5 +1,6 @@
 use super::{dispatch, optional_bool, required_str};
 use serde_json::{Map, Value, json};
+use std::sync::Mutex;
 use std::thread;
 
 pub const MAX_CALLS: usize = 16;
@@ -12,6 +13,16 @@ pub const READS: &[(&str, &str)] = &[
     ("file_hash", "Digest string."),
     ("file_read_range", "Data and bytesRead."),
     ("file_tail", "Text, nextCursor and active warnings."),
+    (
+        "file_diff",
+        "Changes as [line or byte offset,left,right], no hashes.",
+    ),
+    (
+        "directory_manifest",
+        "Rows of [path,kind,sizeBytes] plus SHA-256 when requested.",
+    ),
+    ("directory_size", "Totals and [path,sizeBytes] rankings."),
+    ("workspace_scan", "Projects as [path,git,manifests]."),
     ("file_find", "Paths only, with pagination."),
     ("text_search", "Matches as [path,line,column,text]."),
     ("structured_data_query", "Selected JSON value only."),
@@ -29,7 +40,7 @@ pub fn read(name: &str, args: &Value, default_compact: bool) -> Result<Value, St
         return Err(format!("'{name}' does not support compact or batch reads."));
     }
     let compact = optional_bool(args, "compact", default_compact)?;
-    let output = dispatch(name, args)?;
+    let output = dispatch(name, args, compact)?;
     Ok(if compact {
         project(name, output)
     } else {
@@ -55,13 +66,25 @@ fn project(name: &str, mut output: Value) -> Value {
         "file_stat" => &["kind", "sizeBytes"],
         "file_read_range" => &["data", "bytesRead"],
         "file_tail" => &["text", "nextCursor"],
-        "file_find" => {
-            columns(&mut output["entries"], &["path"]);
-            &["entries"]
+        "file_diff" => &["mode", "equal", "changeCount", "changes"],
+        "file_find" => &["entries"],
+        "text_search" => &["matches"],
+        "directory_manifest" => &["fileCount", "directoryCount", "totalBytes", "entries"],
+        "directory_size" => {
+            for key in ["largestFiles", "largestDirectories"] {
+                columns(&mut output[key], &["path", "sizeBytes"]);
+            }
+            &[
+                "fileCount",
+                "directoryCount",
+                "totalBytes",
+                "largestFiles",
+                "largestDirectories",
+            ]
         }
-        "text_search" => {
-            columns(&mut output["matches"], &["path", "line", "column", "text"]);
-            &["matches"]
+        "workspace_scan" => {
+            columns(&mut output["projects"], &["path", "git", "manifests"]);
+            &["projects", "totalMatched"]
         }
         "structured_data_diff" => {
             columns(&mut output["changes"], &["kind", "path", "left", "right"]);
@@ -115,7 +138,7 @@ fn run_one(call: &Value, compact: bool) -> Result<Value, String> {
         .filter(|a| a.is_object())
         .ok_or("'args' must be an object.")?;
     let value = read(tool, args, compact)?;
-    if value.to_string().len() > MAX_ITEM_BYTES {
+    if crate::json_value::encoded_size(&value, MAX_ITEM_BYTES).is_none() {
         return Err("Result exceeds 256 KiB. Narrow this read or call it individually.".into());
     }
     Ok(value)
@@ -128,33 +151,36 @@ pub fn execute(args: &Value) -> Result<Value, String> {
         .filter(|calls| (1..=MAX_CALLS).contains(&calls.len()))
         .ok_or_else(|| format!("'calls' must contain 1 to {MAX_CALLS} reads."))?;
     let compact = optional_bool(args, "compact", true)?;
-    let mut results = Vec::with_capacity(calls.len());
-    let mut errors = Map::new();
-    for group in calls.chunks(PARALLELISM) {
-        thread::scope(|scope| {
-            let jobs: Vec<_> = group
-                .iter()
-                .map(|call| {
-                    thread::Builder::new().spawn_scoped(scope, move || run_one(call, compact))
-                })
-                .collect();
-            // Join in input order. A valid query can return null, so keep errors separate.
-            for job in jobs {
-                let result = job.map_err(|e| e.to_string()).and_then(|handle| {
-                    handle
-                        .join()
-                        .map_err(|_| "Read worker failed.".to_owned())?
-                });
-                results.push(match result {
-                    Ok(value) => value,
-                    Err(message) => {
-                        errors.insert(results.len().to_string(), Value::String(message));
-                        Value::Null
-                    }
-                });
+    // Each worker owns its output slot while reading. Only taking the next job needs a lock.
+    let mut slots = vec![Ok(Value::Null); calls.len()];
+    let jobs = Mutex::new(calls.iter().zip(&mut slots));
+    let worker = || loop {
+        let next = jobs.lock().unwrap().next();
+        let Some((call, slot)) = next else { break };
+        *slot = std::panic::catch_unwind(|| run_one(call, compact))
+            .unwrap_or_else(|_| Err("Read worker failed.".into()));
+    };
+    thread::scope(|scope| {
+        for _ in 1..calls.len().min(PARALLELISM) {
+            if thread::Builder::new().spawn_scoped(scope, worker).is_err() {
+                break;
             }
-        });
-    }
+        }
+        worker();
+    });
+
+    // A valid query can return null, so keep errors separate.
+    let mut errors = Map::new();
+    let results = slots
+        .into_iter()
+        .enumerate()
+        .map(|(index, result)| {
+            result.unwrap_or_else(|message| {
+                errors.insert(index.to_string(), Value::String(message));
+                Value::Null
+            })
+        })
+        .collect();
     let mut output = json!({});
     output["results"] = Value::Array(results);
     if !errors.is_empty() {

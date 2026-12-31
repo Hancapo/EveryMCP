@@ -22,7 +22,7 @@ fn digest(entries: &Value) -> Result<String, String> {
 }
 
 fn snapshot(root: &Path, excluded: Option<&Path>, limit: u64) -> Result<Value, String> {
-    let source = files::manifest(&json!({"root":root,"hashFiles":true,"limit":limit}))?;
+    let source = files::manifest(&json!({"root":root,"hashFiles":true,"limit":limit}), false)?;
     if source["limitReached"] == true {
         return Err(format!(
             "Directory exceeds manifest limit of {limit} entries."
@@ -92,10 +92,7 @@ fn create(args: &Value) -> Result<Value, String> {
     if let Some(output) = output_path.as_deref() {
         let content = serde_json::to_string_pretty(&manifest)
             .map_err(|e| format!("Cannot encode manifest: {e}"))?;
-        files::execute(
-            "file_write_atomic",
-            &json!({"path":output,"content":content,"overwrite":overwrite}),
-        )?;
+        files::persist_bytes(output, content.as_bytes(), overwrite)?;
     }
     let mut response = manifest;
     if !include_entries {

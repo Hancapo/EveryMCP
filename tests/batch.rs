@@ -178,3 +178,141 @@ fn bounds_apply_before_returning_large_results() {
     assert!(output["results"][0].is_null());
     assert_eq!(output["results"][15]["sizeBytes"], 262144);
 }
+
+#[test]
+fn compact_file_diffs_match_full_coordinates_and_keep_limits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let left = tmp.path().join("left.txt");
+    let right = tmp.path().join("right.txt");
+    fs::write(&left, "a\nb\n").unwrap();
+    fs::write(&right, "a\nc").unwrap();
+    let full = call("file_diff", json!({"leftPath":left,"rightPath":right}));
+    assert_eq!(full["changes"][1], json!({"line":3,"left":"","right":null}));
+    assert_eq!(full["leftSha256"].as_str().unwrap().len(), 64);
+    let batch = call(
+        "batch",
+        json!({"calls":[
+            {"tool":"file_diff","args":{"leftPath":left,"rightPath":right,"limit":1}},
+            {"tool":"file_diff","args":{"leftPath":left,"rightPath":right,"mode":"binary"}},
+            {"tool":"file_diff","args":{"leftPath":left,"rightPath":left}}
+        ]}),
+    );
+    assert_eq!(
+        batch,
+        json!({"results":[
+            {"mode":"text","equal":false,"changeCount":2,"truncated":true,"changes":[[2,"b","c"]]},
+            {"mode":"binary","equal":false,"changeCount":2,"changes":[[2,"62","63"],[3,"0a",null]]},
+            {"mode":"text","equal":true,"changeCount":0,"changes":[]}
+        ]})
+    );
+}
+
+#[test]
+fn relative_paths_keep_nested_files_and_unicode_columns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let nested = root.join("nested");
+    fs::create_dir(&nested).unwrap();
+    let file = nested.join("café.txt");
+    fs::write(&file, "first\r\néxample\r\n").unwrap();
+    let relative = file.strip_prefix(root).unwrap();
+    let output = call(
+        "batch",
+        json!({"calls":[
+            {"tool":"file_find","args":{"root":root,"pattern":"*.txt","relative":true}},
+            {"tool":"text_search","args":{"root":root,"pattern":"xam","relative":true}},
+            {"tool":"text_search","args":{"root":file,"pattern":"^éx","regex":true,"relative":true}},
+            {"tool":"text_search","args":{"root":root,"pattern":"XAM","relative":true,"caseSensitive":false,"compact":false}}
+        ]}),
+    );
+    assert_eq!(output["results"][0]["entries"], json!([relative]));
+    assert_eq!(
+        output["results"][1]["matches"],
+        json!([[relative, 2, 2, "éxample"]])
+    );
+    assert_eq!(
+        output["results"][2]["matches"],
+        json!([["café.txt", 2, 1, "éxample"]])
+    );
+    assert_eq!(output["results"][3]["matches"][0]["path"], json!(relative));
+}
+
+#[test]
+fn directory_reads_keep_page_totals_hashes_and_rankings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::write(root.join("Cargo.toml"), "test").unwrap();
+    fs::write(root.join("b.txt"), "12345").unwrap();
+    fs::write(root.join("c.txt"), "12345").unwrap();
+    let output = call(
+        "batch",
+        json!({"calls":[
+            {"tool":"directory_manifest","args":{"root":root,"limit":1}},
+            {"tool":"directory_manifest","args":{"root":root,"hashFiles":true,"offset":1}},
+            {"tool":"directory_size","args":{"root":root,"limit":1}},
+            {"tool":"workspace_scan","args":{"root":root}}
+        ]}),
+    );
+    assert!(output.get("errors").is_none(), "{output}");
+    let results = &output["results"];
+    assert_eq!(
+        results[0],
+        json!({"fileCount":1,"directoryCount":0,"totalBytes":4,"limitReached":true,"nextOffset":1,"entries":[["Cargo.toml","file",4]]})
+    );
+    let hash = call(
+        "file_hash",
+        json!({"path":root.join("b.txt"),"compact":true}),
+    );
+    assert_eq!(
+        results[1]["entries"],
+        json!([["b.txt", "file", 5, hash], ["c.txt", "file", 5, hash]])
+    );
+    assert_eq!(
+        results[2],
+        json!({"fileCount":3,"directoryCount":0,"totalBytes":14,"limitReached":true,"largestFiles":[["b.txt",5]],"largestDirectories":[]})
+    );
+    assert_eq!(
+        results[3]["projects"],
+        json!([[root, false, ["Cargo.toml"]]])
+    );
+}
+
+#[test]
+fn literal_search_matches_the_line_regex_across_gaps_and_line_endings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("log.txt");
+    fs::write(
+        &file,
+        "hit HIT\r\n\r\nmiss\né hit hit\n\nHiT\r\nno\n🙂hit\r",
+    )
+    .unwrap();
+    let search = |pattern: &str, regex: bool, limit: usize| {
+        call(
+            "text_search",
+            json!({"root":file,"pattern":pattern,"caseSensitive":false,
+            "regex":regex,"limit":limit,"compact":true,"relative":true}),
+        )
+    };
+    let all = search("hit", false, 10);
+    assert_eq!(all, search("hit", true, 10));
+    assert_eq!(
+        all["matches"],
+        json!([
+            ["log.txt", 1, 1, "hit HIT"],
+            ["log.txt", 4, 3, "é hit hit"],
+            ["log.txt", 6, 1, "HiT"],
+            ["log.txt", 8, 2, "🙂hit\r"]
+        ])
+    );
+    let first = search("hit", false, 2);
+    assert_eq!(first["limitReached"], true);
+    assert_eq!(first["matches"].as_array().unwrap().len(), 2);
+    assert_eq!(search("miss\né", false, 10)["matches"], json!([]));
+    assert_eq!(
+        search("^hit", true, 10)["matches"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}

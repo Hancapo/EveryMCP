@@ -469,9 +469,13 @@ pub fn append(tools: &mut Vec<Value>) {
         ),
         (
             "structured_data_query",
-            "Read JSON, TOML, YAML, XML or CSV and select a value using an RFC 6901 JSON Pointer.",
+            "Read JSON, TOML, YAML, XML or CSV. Use either pointer or pointers (RFC 6901, in result order).",
             &[("path", "string")],
-            &[("format", "string"), ("pointer", "string")],
+            &[
+                ("format", "string"),
+                ("pointer", "string"),
+                ("pointers", "string[]"),
+            ],
             true,
             true,
         ),
@@ -636,11 +640,12 @@ pub fn append(tools: &mut Vec<Value>) {
         ),
         (
             "file_find",
-            "Find files by basename wildcard under a root directory.",
+            "Find files by basename wildcard. Set relative for root-relative paths.",
             &[("root", "string")],
             &[
                 ("pattern", "string"),
                 ("recursive", "boolean"),
+                ("relative", "boolean"),
                 ("limit", "integerNumber"),
             ],
             true,
@@ -648,11 +653,12 @@ pub fn append(tools: &mut Vec<Value>) {
         ),
         (
             "text_search",
-            "Search UTF-8 files for literal or regex text and return line/column matches.",
+            "Search UTF-8 files by literal or regex. Set relative for root-relative paths.",
             &[("root", "string"), ("pattern", "string")],
             &[
                 ("regex", "boolean"),
                 ("caseSensitive", "boolean"),
+                ("relative", "boolean"),
                 ("limit", "integerNumber"),
             ],
             true,
@@ -972,6 +978,11 @@ pub fn append(tools: &mut Vec<Value>) {
     ];
     for &(name, description, required, optional, read_only, idempotent) in specs {
         crate::catalog::add_extra(tools, name, description, required, optional);
+        if name == "structured_data_query" {
+            let schema = &mut tools.last_mut().unwrap()["inputSchema"];
+            schema["properties"]["pointers"]["minItems"] = json!(1);
+            schema["properties"]["pointers"]["maxItems"] = json!(crate::host::MAX_QUERY_POINTERS);
+        }
         if let Some((_, hint)) = READS.iter().find(|(tool, _)| *tool == name) {
             tools.last_mut().unwrap()["inputSchema"]["properties"]["compact"] =
                 json!({"type":"boolean","default":false,"description":hint});

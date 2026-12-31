@@ -1,10 +1,13 @@
-use super::{MAX_COLLECTION_ENTRIES, io_error, optional_str, optional_u64, required_str};
+use super::{
+    MAX_COLLECTION_ENTRIES, MAX_QUERY_POINTERS, io_error, optional_str, optional_u64, required_str,
+};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 use std::path::Path;
 
 const MAX_SOURCE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_RESULT_BYTES: usize = 1024 * 1024;
+const RESULT_TOO_LARGE: &str = "Result exceeds 1 MiB; select a narrower pointer.";
 
 pub fn execute(name: &str, args: &Value) -> Result<Value, String> {
     match name {
@@ -136,36 +139,60 @@ fn parse_csv(source: &str) -> Result<Value, String> {
     Ok(Value::Array(rows))
 }
 
+fn pointer_error(pointer: &str) -> String {
+    if pointer.starts_with('/') {
+        format!("Pointer '{pointer}' was not found.")
+    } else {
+        "'pointer' must be empty or start with '/'.".into()
+    }
+}
+
 fn selected<'a>(value: &'a Value, pointer: &str) -> Result<&'a Value, String> {
-    if pointer.is_empty() {
-        return Ok(value);
-    }
-    if !pointer.starts_with('/') {
-        return Err("'pointer' must be empty or start with '/'.".into());
-    }
-    value
-        .pointer(pointer)
-        .ok_or_else(|| format!("Pointer '{pointer}' was not found."))
+    value.pointer(pointer).ok_or_else(|| pointer_error(pointer))
 }
 
 fn bounded(value: Value) -> Result<Value, String> {
-    if serde_json::to_vec(&value)
-        .map_err(|e| io_error("Cannot encode result", e))?
-        .len()
-        > MAX_RESULT_BYTES
-    {
-        return Err("Result exceeds 1 MiB; select a narrower pointer.".into());
-    }
+    crate::json_value::encoded_size(&value, MAX_RESULT_BYTES).ok_or(RESULT_TOO_LARGE)?;
     Ok(value)
 }
 
 fn query(args: &Value) -> Result<Value, String> {
     let path = Path::new(required_str(args, "path")?);
-    let (format, document) = load(path, optional_str(args, "format")?)?;
+    let (format, mut document) = load(path, optional_str(args, "format")?)?;
+    if let Some(pointers) = args.get("pointers") {
+        if args.get("pointer").is_some() {
+            return Err("Pass either 'pointer' or 'pointers'.".into());
+        }
+        let paths = pointers
+            .as_array()
+            .filter(|p| (1..=MAX_QUERY_POINTERS).contains(&p.len()))
+            .ok_or_else(|| {
+                format!("'pointers' must contain 1 to {MAX_QUERY_POINTERS} JSON Pointers.")
+            })?;
+        let mut remaining = MAX_RESULT_BYTES;
+        let mut values = Vec::with_capacity(paths.len());
+        for (index, pointer) in paths.iter().enumerate() {
+            let pointer = pointer
+                .as_str()
+                .ok_or("'pointers' must contain only strings.")?;
+            let value =
+                selected(&document, pointer).map_err(|e| format!("pointers[{index}]: {e}"))?;
+            // Check before cloning. Repeated pointers can select the same large subtree.
+            remaining -=
+                crate::json_value::encoded_size(value, remaining).ok_or(RESULT_TOO_LARGE)?;
+            values.push(value.clone());
+        }
+        let mut output = json!({"path":path,"format":format,"pointers":pointers});
+        output["value"] = Value::Array(values);
+        return bounded(output);
+    }
     let pointer = optional_str(args, "pointer")?.unwrap_or("");
-    bounded(
-        json!({"path":path,"format":format,"pointer":pointer,"value":selected(&document,pointer)?}),
-    )
+    let mut output = json!({"path":path,"format":format,"pointer":pointer});
+    output["value"] = document
+        .pointer_mut(pointer)
+        .ok_or_else(|| pointer_error(pointer))?
+        .take();
+    bounded(output)
 }
 
 fn escaped(token: &str) -> String {
@@ -183,6 +210,9 @@ fn collect_changes(
 ) -> Result<(), String> {
     if depth > 128 {
         return Err("Document nesting exceeds 128 levels.".into());
+    }
+    if left == right {
+        return Ok(());
     }
     match (left, right) {
         (Value::Object(a), Value::Object(b)) => {

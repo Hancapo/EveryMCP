@@ -191,9 +191,16 @@ class McpTests(unittest.TestCase):
         self.assertTrue(props["compact"]["default"])
         self.assertEqual(props["calls"]["maxItems"], 16)
         reads = set(props["calls"]["items"]["properties"]["tool"]["enum"])
-        self.assertEqual(reads, {"file_stat", "file_hash", "file_read_range", "file_tail",
+        self.assertEqual(reads, {"file_stat", "file_hash", "file_read_range", "file_tail", "file_diff",
+                                 "directory_manifest", "directory_size", "workspace_scan",
                                  "file_find", "text_search", "structured_data_query", "structured_data_diff",
                                  "diagnostics_parse", "test_results_parse", "archive_inspect"})
+        query = next(tool for tool in tools if tool["name"] == "structured_data_query")
+        pointers = query["inputSchema"]["properties"]["pointers"]
+        self.assertEqual((pointers["minItems"], pointers["maxItems"]), (1, 64))
+        for tool in tools:
+            if tool["name"] in {"file_find", "text_search"}:
+                self.assertEqual(tool["inputSchema"]["properties"]["relative"]["type"], "boolean")
         for tool in tools:
             if tool["name"] in reads:
                 self.assertTrue(tool["annotations"]["readOnlyHint"])

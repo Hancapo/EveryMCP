@@ -214,16 +214,18 @@ fn size(args: &Value) -> Result<Value, String> {
     }
     let file_count = files.len();
     let directory_count = directories.len();
-    let mut directories: Vec<_> = directories.into_iter().collect();
+    let directories: Vec<_> = directories.into_iter().collect();
     let rank = |left: &(PathBuf, u64), right: &(PathBuf, u64)| {
         right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0))
     };
-    files.sort_by(rank);
-    directories.sort_by(rank);
-    let summarize = |items: Vec<(PathBuf, u64)>| {
+    let summarize = |mut items: Vec<(PathBuf, u64)>| {
+        if items.len() > limit {
+            items.select_nth_unstable_by(limit, rank);
+            items.truncate(limit);
+        }
+        items.sort_unstable_by(rank);
         items
             .into_iter()
-            .take(limit)
             .map(|(path, bytes)| json!({"path":display_relative(&path),"sizeBytes":bytes}))
             .collect::<Vec<_>>()
     };

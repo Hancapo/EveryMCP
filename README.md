@@ -28,7 +28,7 @@ The local plugin bundles the Windows x64 executable and requires a desktop host 
 
 ## Tools
 
-Use `compact: true` on supported reads to request just the essential fields. Individual calls keep their full responses by default. For independent reads, [`batch`](docs/TOOLS.md#compact-and-batched-reads) returns compact results in request order with an optional map of errors by index.
+Use `compact: true` on any of the [15 supported reads](docs/TOOLS.md#compact-and-batched-reads) to request just the essential fields. Individual calls keep their full responses by default. For independent reads, `batch` returns compact results in request order with an optional map of errors by index. For several values from one file, use `structured_data_query` with `pointers` to parse the file once.
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"batch","arguments":{"calls":[{"tool":"file_stat","args":{"path":"Cargo.toml"}},{"tool":"structured_data_query","args":{"path":"Cargo.toml","pointer":"/package/version"}}]}}}
