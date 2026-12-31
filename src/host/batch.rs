@@ -115,29 +115,28 @@ fn project(name: &str, mut output: Value) -> Value {
                 }
             }
             columns(&mut output["entries"], &["name"]);
-            &["entries", "unsafePath", "encrypted"]
+            &["entries"]
         }
         _ => unreachable!("unregistered compact read"),
     };
-    output.as_object_mut().unwrap().retain(|key, value| {
-        keep.contains(&key.as_str())
-            || match key.as_str() {
-                "limitReached" | "rotated" | "truncated" => value == true,
-                "skippedFiles" | "unsafeEntryCount" => value != 0,
-                "nextOffset" => !value.is_null(),
-                _ => false,
-            }
-    });
+    output
+        .as_object_mut()
+        .unwrap()
+        .retain(|key, value| keep.contains(&key.as_str()) || is_notice(key, value));
     output
 }
 
-fn run_one(call: &Value, compact: bool) -> Result<Value, String> {
-    let tool = required_str(call, "tool")?;
-    let args = call
-        .get("args")
-        .filter(|a| a.is_object())
-        .ok_or("'args' must be an object.")?;
-    let value = read(tool, args, compact)?;
+pub(super) fn is_notice(key: &str, value: &Value) -> bool {
+    match key {
+        "limitReached" | "rotated" | "truncated" => value == true,
+        "skippedFiles" | "unsafeEntryCount" => value != 0,
+        "nextOffset" => !value.is_null(),
+        "unsafePath" | "encrypted" => value.is_array(),
+        _ => false,
+    }
+}
+
+pub(super) fn bounded(value: Value) -> Result<Value, String> {
     if crate::json_value::encoded_size(&value, MAX_ITEM_BYTES).is_none() {
         return Err("Result exceeds 256 KiB. Narrow this read or call it individually.".into());
     }
@@ -145,19 +144,33 @@ fn run_one(call: &Value, compact: bool) -> Result<Value, String> {
 }
 
 pub fn execute(args: &Value) -> Result<Value, String> {
-    let calls = args
-        .get("calls")
-        .and_then(Value::as_array)
-        .filter(|calls| (1..=MAX_CALLS).contains(&calls.len()))
-        .ok_or_else(|| format!("'calls' must contain 1 to {MAX_CALLS} reads."))?;
     let compact = optional_bool(args, "compact", true)?;
+    run(&args["calls"], "calls", |call| {
+        let tool = required_str(call, "tool")?;
+        let args = call
+            .get("args")
+            .filter(|a| a.is_object())
+            .ok_or("'args' must be an object.")?;
+        read(tool, args, compact)
+    })
+}
+
+pub(super) fn run(
+    items: &Value,
+    key: &str,
+    run_one: impl Fn(&Value) -> Result<Value, String> + Sync + std::panic::RefUnwindSafe,
+) -> Result<Value, String> {
+    let calls = items
+        .as_array()
+        .filter(|calls| (1..=MAX_CALLS).contains(&calls.len()))
+        .ok_or_else(|| format!("'{key}' must contain 1 to {MAX_CALLS} reads."))?;
     // Each worker owns its output slot while reading. Only taking the next job needs a lock.
     let mut slots = vec![Ok(Value::Null); calls.len()];
     let jobs = Mutex::new(calls.iter().zip(&mut slots));
     let worker = || loop {
         let next = jobs.lock().unwrap().next();
         let Some((call, slot)) = next else { break };
-        *slot = std::panic::catch_unwind(|| run_one(call, compact))
+        *slot = std::panic::catch_unwind(|| run_one(call).and_then(bounded))
             .unwrap_or_else(|_| Err("Read worker failed.".into()));
     };
     thread::scope(|scope| {

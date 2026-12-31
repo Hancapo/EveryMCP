@@ -1,6 +1,6 @@
 # EveryMCP tool guide
 
-EveryMCP exposes 178 tools. This guide gives each tool's purpose and one practical use case. Call `tools/list` for the authoritative JSON schema, supported options, and current descriptions.
+EveryMCP exposes 179 tools. This guide gives each tool's purpose and one practical use case. Call `tools/list` for the authoritative JSON schema, supported options, and current descriptions.
 
 For MCP `2026-07-28`, `tools/list` includes the required `ttlMs` and `cacheScope` fields, allowing the static catalog to be cached for five minutes. Legacy `2025-06-18` responses retain their original shape.
 
@@ -11,6 +11,35 @@ A tool call uses the standard MCP envelope:
 ```
 
 For exact integer and binary operations, pass integer values as strings when the schema requests them. Vectors are numeric arrays. Matrix tools use row-major storage unless their description says otherwise. Local host tools run with the permissions of the account that starts the server. Windows-only tools are identified below.
+
+## Short queries
+
+Use `read` for a specific value from a local file or directory. A single tuple such as `{"queries":["get","Cargo.toml","/package/name"]}` returns the JSON value `"everymcp"`. Pass a list of 1–16 independent tuples for ordered results. For example, the following arguments return `{"results":["everymcp","2024"]}` in this repository.
+
+```json
+{"queries":[["get","Cargo.toml","/package/name"],["get","Cargo.toml","/package/edition"]]}
+```
+
+| Query | Normal result |
+| --- | --- |
+| `["size",path]` | File size in bytes. Non-files retain their kind. |
+| `["hash",path]` | SHA-256 digest |
+| `["get",path,pointer]` | Value at the RFC 6901 pointer, including null. Use an empty pointer for the document. |
+| `["tail",path,lines]` | Last lines as a string |
+| `["range",path,offset,length]` | UTF-8 `data` and `bytesRead` |
+| `["find",root,glob]` | Recursive matches as relative paths |
+| `["search",root,literal]` | Case-sensitive `[relativePath,line,column,text]` rows |
+| `["diagnostics",path]` | `[file,line,column,severity,code,message]` rows |
+| `["failures",path]` | Failed test names. Reports with skips or no tests retain their counts. |
+| `["zip",archive]` | ZIP entry names |
+| `["diff",leftPath,rightPath]` | Text changes as `[line,left,right]` |
+| `["changes",leftPath,rightPath]` | Structured changes as `[kind,pointer,left,right]` |
+| `["manifest",root]`, `["usage",root]` | Compact directory manifest or size summary |
+| `["projects",root]` | `[path,git,manifests]` rows |
+
+Incomplete reads, skipped files, archive warnings and pagination retain the [compact result object](#compact-and-batched-reads) in place of the normal value. A selected JSON value is always returned as data. A single failed query returns a tool error. In a list, check `errors` by zero-based index to distinguish a failed slot from a valid null. The per-result limit is 256 KiB.
+
+Use `batch` or the named tools for custom options, metadata, cursors or additional pages. To read several settings from the same document in one parse, prefer `structured_data_query` with `pointers`.
 
 ## Compact and batched reads
 

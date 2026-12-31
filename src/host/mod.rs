@@ -24,6 +24,7 @@ mod performance;
 mod process;
 mod process_dump;
 mod process_memory;
+mod read;
 mod reports;
 mod shell;
 mod wait;
@@ -39,6 +40,9 @@ pub(crate) const MAX_QUERY_POINTERS: usize = 64;
 pub fn execute(name: &str, args: &Value) -> Result<Value, String> {
     if name == "batch" {
         return batch::execute(args);
+    }
+    if name == "read" {
+        return read::execute(args);
     }
     if args.get("compact").is_some() {
         return batch::read(name, args, false);

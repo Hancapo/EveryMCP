@@ -1003,6 +1003,16 @@ pub fn append(tools: &mut Vec<Value>) {
         });
     }
     let names: Vec<_> = READS.iter().map(|&(name, _)| name).collect();
+    let query = json!({"type":"array","minItems":2,"maxItems":4,
+        "items":{"oneOf":[{"type":"string"},{"type":"integer","minimum":0}]}});
+    tools.push(json!({
+        "name":"read",
+        "description":"One [op,path,...] or 1–16 tuples. Returns a value or ordered results with indexed errors. Warnings retain metadata. 256 KiB each. Use size, hash, get + pointer, tail + lines, range + offset,length, find + glob, search + literal (both relative), diagnostics, failures, zip, diff + path (text), changes + path (structured), manifest, usage, projects.",
+        "inputSchema":{"type":"object","required":["queries"],"additionalProperties":false,
+            "properties":{"queries":{"oneOf":[query,
+                {"type":"array","minItems":1,"maxItems":MAX_CALLS,"items":query}]}}},
+        "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true}
+    }));
     tools.push(json!({
         "name": "batch",
         "description": "Run 1–16 independent local reads in parallel. Ordered results, errors by zero-based index. Compact by default, 256 KiB per result.",

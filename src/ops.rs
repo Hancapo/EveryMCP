@@ -20,6 +20,7 @@ pub fn execute(name: &str, args: &Value) -> Result<Value, String> {
     }
     match name {
         "batch"
+        | "read"
         | "process_start"
         | "process_run"
         | "process_get"

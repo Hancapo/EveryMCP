@@ -1,6 +1,6 @@
 # EveryMCP
 
-A native Rust MCP server with **178 tools** for mathematics, reverse engineering, geometry, and local system automation. It includes the 22 operations from [math-mcp](https://github.com/EthanHenrickson/math-mcp) with their original names and arguments. No code or dependencies are copied from that project.
+A native Rust MCP server with **179 tools** for mathematics, reverse engineering, geometry, and local system automation. It includes the 22 operations from [math-mcp](https://github.com/EthanHenrickson/math-mcp) with their original names and arguments. No code or dependencies are copied from that project.
 
 ## Build
 
@@ -27,6 +27,12 @@ Example client configuration:
 The local plugin bundles the Windows x64 executable and requires a desktop host with local execution. After building the release, run `python scripts/package_plugin.py` (Python 3.11+) to create and verify `artifacts/everymcp-1.17.0-windows-x64.zip`. The package includes the tool guide and needs no Rust installation on the receiving machine. Use the plugin connection or a manual MCP configuration to avoid duplicate server instances.
 
 ## Tools
+
+For a size, hash, setting or other common value, use [`read`](docs/TOOLS.md#short-queries). Pass one query for a single value or a list for ordered results. For example, this request reads the package name and the last two lines of the README.
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read","arguments":{"queries":[["get","Cargo.toml","/package/name"],["tail","README.md",2]]}}}
+```
 
 Use `compact: true` on any of the [15 supported reads](docs/TOOLS.md#compact-and-batched-reads) to request just the essential fields. Individual calls keep their full responses by default. For independent reads, `batch` returns compact results in request order with an optional map of errors by index. For several values from one file, use `structured_data_query` with `pointers` to parse the file once.
 
